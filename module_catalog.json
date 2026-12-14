@@ -1,0 +1,214 @@
+{
+  "modules": [
+    {
+      "name": "alarm-engine",
+      "tags": [
+        "实时告警",
+        "告警规则",
+        "告警延迟",
+        "生效时间",
+        "双机切换",
+        "电量仪"
+      ],
+      "logs": [
+        "/opt/log/alarm-engine.log",
+        "/opt/log/alarm-engine-*.log.gz"
+      ],
+      "version_file": "/opt/ops-demo/alarm-engine/VERSION",
+      "debug_apis": [
+        "GET http://127.0.0.1:16880/debug/event_rules?name=<测点ID>",
+        "GET http://127.0.0.1:16880/debug/pprof/heap"
+      ],
+      "biz_apis": [
+        "GET http://127.0.0.1:16880/alarm-engine/v1/rules/v1/controllers/0/configs"
+      ],
+      "upstream": [
+        "msg-broker"
+      ],
+      "downstream": [
+        "xalarmgo"
+      ],
+      "notes": "双机环境优先用 grep -a 'HA current status' /opt/log/alarm-engine.log 确认 active 节点"
+    },
+    {
+      "name": "xalarmgo",
+      "tags": [
+        "实时告警",
+        "历史告警",
+        "告警入库",
+        "告警推送"
+      ],
+      "logs": [
+        "/opt/log/xalarmgo.log",
+        "/opt/log/xalarmgo-*.log.gz"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [
+        "alarm-engine"
+      ],
+      "downstream": [],
+      "notes": ""
+    },
+    {
+      "name": "msg-broker",
+      "tags": [
+        "实时值",
+        "采集链路",
+        "数据转发",
+        "子系统中断"
+      ],
+      "logs": [
+        "/opt/log/msg-broker.log"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [
+        "south-mqtt",
+        "south-collector"
+      ],
+      "downstream": [
+        "alarm-engine"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "south-mqtt",
+      "tags": [
+        "实时值",
+        "采集插件",
+        "子系统中断",
+        "mqtt"
+      ],
+      "logs": [
+        "/opt/log/xpm2/south-mqtt.xmg.d.0.stderr"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [],
+      "downstream": [
+        "msg-broker"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "xenvoyproxy",
+      "tags": [
+        "502",
+        "BadGateway",
+        "页面报错",
+        "网关转发",
+        "蓄电池监控"
+      ],
+      "logs": [
+        "/opt/log/xenvoyproxy.log",
+        "/opt/log/grpc-json-transcoder.log"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [],
+      "downstream": [],
+      "notes": ""
+    },
+    {
+      "name": "alarm-realtime",
+      "tags": [
+        "实时告警栏",
+        "小铃铛",
+        "告警位置",
+        "实时告警",
+        "活动告警",
+        "告警展示"
+      ],
+      "logs": [
+        "/opt/log/alarm-realtime.log",
+        "/opt/log/alarm-realtime-*.log.gz"
+      ],
+      "version_file": "/opt/ops-demo/alarm-realtime/VERSION",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [
+        "alarm-engine",
+        "alarm-store",
+        "topo-builder"
+      ],
+      "downstream": [],
+      "notes": "实时告警栏与小铃铛展示服务，周期与 alarm-store 对账，告警位置依赖 topo-builder / device-model_mmkv"
+    },
+    {
+      "name": "device-model",
+      "tags": [
+        "物模型",
+        "实例",
+        "数字孪生",
+        "空间关系"
+      ],
+      "logs": [
+        "/opt/log/device-model.log",
+        "/opt/log/device-model-*.log.gz"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [],
+      "downstream": [
+        "topo-builder"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "topo-builder",
+      "tags": [
+        "逻辑设备",
+        "空间视图",
+        "绑定关系",
+        "设备导入",
+        "CMDB",
+        "位置查询"
+      ],
+      "logs": [
+        "/opt/log/topo-builder.log",
+        "/opt/log/topo-builder-*.log.gz"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [
+        "device-model"
+      ],
+      "downstream": [
+        "alarm-realtime",
+        "alarm-engine"
+      ],
+      "notes": "替代旧版 CMDB 服务，承接 6500/6502 设备与空间视图查询请求"
+    },
+    {
+      "name": "alarm-store",
+      "tags": [
+        "历史告警",
+        "告警查询",
+        "活动告警",
+        "热告警",
+        "告警受理"
+      ],
+      "logs": [
+        "/opt/log/alarm-store.log",
+        "/opt/log/alarm-store.stderr.log"
+      ],
+      "version_file": "",
+      "debug_apis": [],
+      "biz_apis": [],
+      "upstream": [
+        "alarm-engine"
+      ],
+      "downstream": [
+        "alarm-realtime"
+      ],
+      "notes": ""
+    }
+  ]
+}

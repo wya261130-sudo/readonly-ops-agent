@@ -1,0 +1,19 @@
+[
+  {
+    "name": "alarm-engine电量仪告警定位",
+    "endpoint": "10.0.0.10:20010",
+    "deploy_mode": "single",
+    "modules": ["alarm-engine"],
+    "problem": "电量仪产生了告警",
+    "expected_keywords": ["alarm-engine", "/opt/log/", "告警"]
+  },
+  {
+    "name": "双机主备切换告警规则异常",
+    "endpoint": "10.0.0.10:9401",
+    "deploy_mode": "dual",
+    "modules": ["alarm-engine"],
+    "device_or_point": "0_2022_2_12_0",
+    "problem": "昨天配置完告警规则之后，没有立马触发告警，反而是今天才告警",
+    "expected_keywords": ["0_2022_2_12_0", "active", "standby"]
+  }
+]
