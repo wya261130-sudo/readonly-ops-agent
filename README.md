@@ -172,6 +172,25 @@ engines.switch_backend("my_llm")
 
 ---
 
-## 六、开源许可
+## 六、作为独立 Agent Skill 复用（`.agents/skills/readonly-ops-triage`）
+
+如果你不想部署常驻机器人，只希望在 **Antigravity / Claude Code / Codex** 等 Coding Agent 中直接复用这套「只读 SSH + 模块路由 + 三层收敛 + 代码线索报告」方法论，仓库已将核心能力抽离为开箱即用的独立 Skill：
+
+```text
+.agents/skills/readonly-ops-triage/
+├── SKILL.md                           # 标准 5 步只读排查 SOP 与铁律
+├── scripts/
+│   ├── readonly_ssh.py                # 独立自包含只读 SSH 执行器（仅依赖 paramiko）
+│   └── route_modules.py               # 零依赖纯代码模块标签反向路由脚本
+└── references/
+    ├── report-template.md             # 两段式报告 + 代码仓库定位线索模板
+    └── safety-and-convergence.md      # 只读安全红线、多级跳转与三层收敛预算说明
+```
+
+直接将该目录复制到 `~/.gemini/config/skills/readonly-ops-triage/`（或留在任意项目的 `.agents/skills/` 下）即可被 Agent 自动发现与按需加载。
+
+---
+
+## 七、开源许可
 
 本项目基于 [MIT License](./LICENSE) 开源。所有内置示例配置、模块名与 IP 均为通用脱敏数据。
