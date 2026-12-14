@@ -1,146 +1,177 @@
-# wecom-ops-bot · 企业微信「代码级只读」运维排查 Agent
+# readonly-ops-agent
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Read-Only Guard](https://img.shields.io/badge/Security-100%25%20Read--Only-brightgreen.svg)](#二核心安全与工程特性)
+[![Architecture: Pluggable](https://img.shields.io/badge/Architecture-Swappable%20Channels%20%26%20LLMs-purple.svg)](#一六边形双层可插拔架构)
+[![Security: 100% Read-Only](https://img.shields.io/badge/Security-Code--Level%20Read--Only-brightgreen.svg)](#二核心主体能力core)
 
-基于**企业微信智能机器人 API 长连接（WebSocket）**的**代码级强制只读**线上/测试环境智能运维排查助手。
+**上下双层可插拔、代码级强制只读的 AIOps 运维排查核心框架。**
 
-无需公网 IP、无需开放回调端口、无需改造现有业务系统；支持多大模型后端热切换、首轮并发体检、纯代码标签反向路由、多级跳转（SSH / Docker / K8s）、群聊引用截图 AES 解密、按需导出 Word 离线报告以及 Windows 桌面图形化控制台（可一键编译为独立 `.exe`）。
+本项目的核心设计原则是**“只读排查主体居中，上层对接层与底层模型层完全解耦、自由替换”**：
+- **上层接入通道（`channels/`）可插拔**：内置 `CLI`（零配置体验）、`WeCom`（企业微信长连接）、`Webhook`（通用 HTTP JSON 接口），并提供 `Feishu`（飞书）、`DingTalk`（钉钉）适配模板；实现 `BaseChannel` 即可在 15 行代码内接入任何 IM、工单系统或自建运维平台。
+- **底层大模型引擎（`engines/`）可插拔**：内置 `openai_compat`（支持 DeepSeek / Qwen / GPT / Ollama / vLLM）、`cli_agent`、`codex`、`local_ls`、`layered`、`dry_run`；实现 `BaseTroubleshootEngine` 并注册到 `EngineRegistry` 即可接入任意自研/私有大模型或 Agent 框架，支持运行时 `/use` 热切换。
 
 ---
 
-## 一、整体架构
+## 一、六边形双层可插拔架构
 
 ```mermaid
-flowchart LR
-    U["企业微信（群聊 @ / 引用截图 / 私聊）"] <-->|WebSocket 长连接 + 流式卡片| WC["wecom_client.py\n鉴权/心跳/AES图片解密/文件分片上传"]
-    WC --> SM["session_manager.py\n必填校验/24h追问/归档浏览/部署形态识别"]
-    SM --> MC["module_catalog.py\n纯代码标签反向路由 (IDF+同义词)"]
-    SM --> PF["preflight.py\n首轮并发只读体检包 (3~6s)"]
-    SM --> BK["backends/\nlocal_ls / openai_compat / codex / dry_run"]
-    BK --> SSH["readonly_ssh.py\n代码级只读白名单 + 60s硬超时 + 三层预算 + 多级跳转"]
-    SSH --> ENV["目标环境（单机 / 双机 / 多机 / 容器集群）"]
-    BK --> RF["report_formatter.py\n精简企微卡片 + 完整详情落盘 + Word(.docx)导出"]
-    GUI["gui.py / launcher.py\nTkinter 控制台 & PyInstaller 桌面 EXE"] --> WC
+flowchart TB
+    subgraph Channels["上层对接层 (channels/) — 实现 BaseChannel 自由替换"]
+        C1["CLIChannel\n本地终端零配置"]
+        C2["WeComChannel\n企微长连接/AES识图/离线Word"]
+        C3["WebhookChannel\nHTTP JSON / 工单 / 告警平台"]
+        C4["Feishu / DingTalk / 自定义 IM"]
+    end
+
+    subgraph Core["核心只读排查主体 (core/) — 通道无关、模型无关"]
+        ORCH["OpsAgentOrchestrator\n统一编排器 · 并发控制 · 运行中 /stop /hint /steer"]
+        SM["SessionManager\n状态机 · 24h 连续追问 · 图片暂存 · 归档浏览"]
+        MC["ModuleCatalog\n纯代码标签反向路由 (IDF + 同义词)"]
+        PF["Preflight\n首轮确定性并发只读体检包 (3~6s)"]
+        SSH["ReadOnlySSH\n代码级只读白名单 · 60s硬超时 · 多级跳转 · 三层预算"]
+        LC["LogCompressor + ReportFormatter + KB + Audit"]
+        ORCH --- SM & MC & PF & SSH & LC
+    end
+
+    subgraph Engines["底层模型层 (engines/) — 实现 BaseTroubleshootEngine 自由替换"]
+        E1["OpenAICompatBackend\nDeepSeek / Qwen / GPT / Ollama / vLLM"]
+        E2["CLIAgentBackend / CodexCLIBackend"]
+        E3["LocalLSBackend / LayeredPipeline"]
+        E4["DryRunBackend / 自定义私有 LLM"]
+    end
+
+    Channels <-->|"ChannelMessage / ChannelResponder"| Core
+    Core <-->|"EngineRegistry.troubleshoot()"| Engines
+    SSH -->|"100% 只读 SSH / Docker / K8s"| ENV["目标环境（单机 / 双机 / 多机 / 容器集群）"]
 ```
 
 ---
 
-## 二、核心安全与工程特性
+## 二、核心主体能力（`core/`）
 
-1. **100% 代码级只读安全网关（`readonly_ssh.py`）**
-   - 不依赖大模型“自觉”，所有远端命令在执行前必须通过代码层 AST/正则只读白名单校验；
-   - 严禁任何写操作（`rm`、`sed -i`、`chmod`、`restart`、`DELETE`/`UPDATE`/`INSERT`、`kubectl delete/apply`、输出重定向 `>` 等，仅放行无害的 `2>/dev/null`）；
-   - Paramiko 非阻塞轮询 + **60s 单命令硬超时**，彻底杜绝大日志卡死；支持 `--cmd-b64` Base64 传参规避 Windows PowerShell 引号转义问题；
-   - 每条命令均落盘 JSONL 审计日志（自动脱敏 SSH/MySQL 密码）。
-
-2. **可控多级跳转与分级步数预算**
-   - 自动识别部署形态：`single`（单机 50 步）、`dual`（主备双机 75 步）、`multi` / `cluster`（多机与 K8s/Docker 集群 100 步）；
-   - 仅在 `dual` / `multi` / `cluster` 模式下开放最多 3 跳只读跳转（支持 `SSH -> SSH`、`docker:<容器>`、`k8s:<ns>/<pod>`），单机模式硬拦截；
-   - 50% / 80% / ≤3 步三层收敛预算提示，防止 AI 陷入无意义发散排查。
-
-3. **首轮确定性并发体检 + Layer 0 日志降噪**
-   - 触发排查后先由代码并发采集磁盘、内存、进程、版本、`FATAL/panic` 关键字与容器状态（3~6 秒完成，不消耗大模型步数）；
-   - 智能日志压缩：仅对 >3000 字符的非结构化日志降噪，SQL 结果、配置文件与短 grep 100% 原样保留。
-
-4. **纯代码模块标签反向路由（`module_catalog.py`）**
-   - 内置倒排索引 + IDF 加权 + 同义词归一化，根据用户自然语言现象 0 Token 秒级反推目标微服务模块与日志路径；支持在企微直接通过 `/mod` 维护与测试。
-
-5. **企微交互体验优化**
-   - **群聊引用截图 + 私聊发图**：支持直接解析企业微信 `image` / `mixed` / `quote` 回调，自动完成 **AES-256-CBC** 媒体解密并交给多模态模型识图；
-   - **精简卡片 + 按需离线文档**：企微回复仅展示「结论 + 根因 + 建议」（防刷屏），完整证据与代码仓库定位线索自动落盘，回复 `下载文档` 即可接收离线 Word（`.docx`）或 Markdown 文件；
-   - **24 小时连续追问 & 本地归档库**：支持同会话连续追问、随时纯本地秒查 `查看已经归档的问题` 以及 `确认归档 [自定义标题]`。
-
-6. **多引擎热切换 + 桌面 GUI 控制台**
-   - 支持 **OpenAI 兼容 API**（DeepSeek / 通义千问 / OpenAI / 私有化 vLLM）、**Antigravity 桌面端（`local_ls`）**、**Codex CLI** 与 **Dry-Run 联调模式**；
-   - 内置 Tkinter 图形化配置窗口，可一键编译为桌面独立 `企微运维机器人.exe`。
+1. **代码级 100% 只读安全网关（`core/readonly_ssh.py`）**
+   - 不依赖大模型自觉，每条远端命令必须通过代码层只读白名单校验，硬拦截 `rm`、`sed -i`、`chmod`、`restart`、`DELETE`/`UPDATE`/`INSERT`、`kubectl delete/apply`、文件写入重定向等（仅放行无害 `2>/dev/null`）；
+   - Paramiko 非阻塞轮询 + **60s 硬超时防死锁**；支持 `--cmd-b64` Base64 传参规避引号转义；
+   - 按部署形态自动开放可控多级跳转（最多 3 跳，支持 `SSH -> SSH`、`docker:<容器>`、`k8s:<ns>/<pod>`，单机模式严禁跳转）与分级步数预算（单机 50 / 双机 75 / 多机与集群 100）；
+   - 全链路 JSONL 审计日志自动脱敏密码。
+2. **首轮确定性并发体检 + Layer 0 零 Token 降噪（`core/preflight.py`, `core/log_compressor.py`）**
+   - 触发排查后 3~6s 内并发采集资源、进程、版本、最新 `FATAL/panic` 与容器列表，不消耗大模型步数；
+   - 仅对 >3000 字符的非结构化日志降噪，SQL/配置/短 grep 100% 保留原文。
+3. **纯代码模块标签反向路由（`core/module_catalog.py`）**
+   - 基于倒排索引 + IDF 加权 + 同义词归一化，从自然语言现象 0 Token 反推目标模块与日志路径。
+4. **精简结论 + 离线 Word 报告 + 24h 连续追问（`core/session_manager.py`, `core/report_formatter.py`）**
+   - 输出「精简结论卡片 + 落盘完整证据与代码仓库定位线索」，支持按需导出 `.docx` / `.md` 离线报告与纯本地归档检索。
 
 ---
 
 ## 三、目录结构
 
 ```text
-wecom-ops-bot/
-├── src/wecom_ops_bot/
-│   ├── gui.py                 # 桌面图形化配置与启停控制台（Tkinter）
-│   ├── app.py                 # 核心编排入口（企微长连接 + CLI 调试）
-│   ├── wecom_client.py        # 企微 WebSocket 长连接、流式回复、AES 图片解密、文件分片上传
-│   ├── readonly_ssh.py        # 代码级只读 SSH 白名单、60s 硬超时、多级跳转、Base64 防转义
-│   ├── preflight.py           # 首轮确定性并发只读体检包
-│   ├── log_compressor.py      # Layer 0 零 Token 日志降噪压缩
-│   ├── session_manager.py     # 必填项校验、24h 追问上下文、图片暂存、归档浏览
-│   ├── report_formatter.py    # 企微精简结论卡片、完整详情落盘与 Word (.docx) 导出
-│   ├── kb_manager.py          # 历史归档检索、去重查重、纯本地归档列表浏览
-│   ├── sop_manager.py         # 固定核查清单与只读命令自动提炼
-│   ├── module_catalog.py      # 模块资产与业务标签目录（支持纯代码反向路由与 /mod CRUD）
-│   ├── audit_log.py           # 全链路只读操作审计与密码脱敏
-│   ├── metrics.py             # 分阶段耗时与 SSH 命中率指标采集
-│   └── backends/              # 可插拔推理后端（local_ls / openai_compat / codex / layered / dry_run）
-├── scripts/
-│   ├── setup.ps1              # 一键创建 .venv 并安装依赖（需 Python 3.11+）
-│   ├── build_exe.ps1          # 一键编译桌面 GUI 可执行文件
-│   ├── launcher.py            # 统一入口（GUI / --headless / --readonly-ssh / --sync-ls）
-│   └── sync_ls_env.py         # Antigravity SessionStart Hook 自动同步脚本
-├── tests/test_core.py         # 61 项核心单元测试套件
-├── module_catalog.json        # 模块日志/接口/上下游地图示例（已脱敏）
-├── sop_checklist.md           # 现场只读固定核查清单示例
-├── .env.example               # 环境变量配置模板（不含任何真实密钥）
-├── 使用与对接手册.md            # 完整部署、对接与日常使用手册
-└── pyproject.toml             # Python 项目与依赖声明
+readonly-ops-agent/
+├── src/readonly_ops_agent/
+│   ├── app.py                     # 统一启动入口（--channel / --engine / --list-plugins）
+│   ├── config.py                  # 环境变量配置中心
+│   ├── core/                      # 【核心主体】通道无关、模型无关
+│   │   ├── orchestrator.py        # 核心编排器 OpsAgentOrchestrator
+│   │   ├── readonly_ssh.py        # 代码级只读 SSH 白名单、多级跳转、三层收敛预算
+│   │   ├── preflight.py           # 首轮并发只读体检
+│   │   ├── session_manager.py     # 会话状态机、24h 追问、归档浏览
+│   │   ├── module_catalog.py      # 纯代码标签反向路由
+│   │   ├── log_compressor.py      # Layer 0 日志压缩
+│   │   ├── report_formatter.py    # 精简卡片 + Word (.docx) 导出
+│   │   ├── kb_manager.py          # 历史知识库检索与去重
+│   │   ├── sop_manager.py         # 固定只读核查清单
+│   │   ├── audit_log.py           # 只读审计日志与密码脱敏
+│   │   └── metrics.py             # 耗时与成功率指标采集
+│   ├── channels/                  # 【上层对接层】实现 BaseChannel 自由替换
+│   │   ├── base.py                # BaseChannel / ChannelMessage / ChannelResponder / ChannelRegistry
+│   │   ├── cli_channel.py         # 零配置终端交互通道
+│   │   ├── wecom_channel.py       # 企业微信智能机器人长连接通道（含 AES 识图与文件发送）
+│   │   ├── webhook_channel.py     # 通用 HTTP JSON Webhook 通道
+│   │   └── templates.py           # 飞书 / 钉钉适配模板
+│   └── engines/                   # 【底层模型层】实现 BaseTroubleshootEngine 自由替换
+│       ├── base.py                # BaseTroubleshootEngine 抽象基类与系统提示词契约
+│       ├── registry.py            # EngineRegistry 注册中心与运行时热切换
+│       ├── openai_compat_backend.py # OpenAI 兼容协议（DeepSeek/Qwen/GPT/Ollama/vLLM）
+│       ├── cli_agent_backend.py   # 外部 CLI Agent / Codex 适配
+│       ├── antigravity_backends.py # 本地桌面端 / DryRun 适配
+│       └── layered_backend.py     # 多模型三层漏斗协同引擎
+├── tests/
+│   ├── test_core.py               # 60 项核心安全、路由、状态机与协议单元测试
+│   └── test_pluggable_architecture.py # 上下双层自定义插件端到端测试
+├── module_catalog.json            # 模块资产与标签示例（已脱敏）
+├── sop_checklist.md               # 只读核查清单示例
+├── .env.example                   # 环境变量配置模板
+└── pyproject.toml
 ```
 
 ---
 
-## 四、快速上手（Python 3.11+）
+## 四、快速开始
 
-### 方式 1：Windows 双击一键启动（推荐）
-1. 双击 **`1_一键安装依赖.bat`**（自动创建 `.venv` 并安装全部依赖）；
-2. 双击 **`2_启动机器人控制台.bat`** 打开图形化配置窗口；
-3. 在窗口中填写：
-   - **企业微信对接**：`Bot ID`、`Bot Secret`（企业微信管理后台 → 智能机器人 → API 长连接模式获取）；
-   - **排查模型配置**：选择 `OpenAI / DeepSeek / 通义千问 API`、`Antigravity 桌面端` 或 `Codex CLI`；
-   - （可选）在第二页签配置默认 SSH 凭据、历史归档目录与步数上限；
-4. 点击 **「▶ 启动机器人」** 即可上线。
-
-### 方式 2：命令行运行（Windows / Linux / macOS）
 ```bash
+# 1. 安装依赖（Python 3.11+）
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -e ".[dev]"
 
+# 2. 查看当前已注册的所有上层通道与底层引擎
+python -m readonly_ops_agent.app --list-plugins
+
+# 3. 零配置体验（CLI 通道 + DryRun 引擎）
+python -m readonly_ops_agent.app --channel cli --engine dry_run
+
+# 4. 接入真实大模型（如 DeepSeek / 通义千问 / 本地 Ollama）+ 任意通道
 cp .env.example .env
-# 编辑 .env 填入 WECOM_BOT_ID、WECOM_BOT_SECRET 及模型 API Key
+# 在 .env 中填入 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL
+python -m readonly_ops_agent.app --channel webhook --engine openai_compat
+# 或接入企业微信：
+python -m readonly_ops_agent.app --channel wecom --engine openai_compat
 
-# 启动命令行模式
-python -m wecom_ops_bot.app --mode wecom
-
-# 运行全部单元测试
+# 5. 运行全部单元测试
 pytest -q
 ```
 
-### 方式 3：编译为 Windows 桌面独立 `.exe`
-双击 **`3_编译桌面EXE.bat`**（或运行 `scripts/build_exe.ps1`），将在桌面生成独立的 **`企微运维机器人.exe`**。
+---
+
+## 五、如何扩展自定义通道与自定义模型？
+
+### 1. 接入自定义上层通道（如 Slack / 飞书 / 自建 Web）
+```python
+from readonly_ops_agent.channels import BaseChannel, ChannelMessage, ChannelResponder, MessageCallback
+
+class MyChannel(BaseChannel):
+    name = "my_im"
+    description = "自建 IM 平台通道"
+
+    async def start(self, on_message: MessageCallback) -> None:
+        # 收到外部事件后构造 ChannelMessage 和 ChannelResponder，交给核心编排器即可
+        msg = ChannelMessage(channel=self.name, conversation_key="room:1", sender_id="u1", text="...")
+        await on_message(msg, my_responder)
+```
+
+### 2. 接入自定义底层模型引擎（如 Anthropic / 自研 Agent / LangGraph）
+```python
+from readonly_ops_agent.engines import BaseTroubleshootEngine, EngineRegistry
+
+class MyLLMEngine(BaseTroubleshootEngine):
+    name = "my_llm"
+    description = "自定义大模型引擎"
+
+    async def troubleshoot(self, req, model: str, on_progress=None, **kwargs) -> str:
+        # 调用你的模型完成只读排查，返回 Markdown 报告即可
+        return "## 结论与根因摘要\n- **结论**：..."
+
+engines = EngineRegistry(config, project_root)
+engines.register(MyLLMEngine())
+engines.switch_backend("my_llm")
+```
+
+完整端到端可运行示例请直接参考 [tests/test_pluggable_architecture.py](./tests/test_pluggable_architecture.py)。
 
 ---
 
-## 五、企业微信常用指令
+## 六、开源许可
 
-| 场景 | 指令 / 用法 |
-| :--- | :--- |
-| **发起排查** | 发送包含 `环境信息`、`问题`、`需求` 的消息（可自由附加 `设备ID`、`测点ID`、`双机`、`容器集群` 等任意条件） |
-| **带图排查** | 私聊直接先发截图再发文字；群聊右键**引用报错截图**再 `@机器人` |
-| **追问与文档** | 直接回复继续追问 ｜ `下载文档`（获取 Word `.docx`）｜ `下载文档 md` ｜ `查看详情` |
-| **知识库归档** | `查看已经归档的问题` ｜ `查看归档 <编号>` ｜ `下载归档 <编号>` ｜ `确认归档 [自定义标题]` |
-| **运行中控制** | `/stop`（中止排查）｜ `/hint <线索>` ｜ `/steer <切换方向>` ｜ `/fetch <会话前8位>` |
-| **管理与路由** | `/status` ｜ `/use <后端>` ｜ `/model <模型>` ｜ `/mod match <现象>` ｜ `/metrics` ｜ `/reload` |
-
-更多详细配置与排错指南请查阅 [使用与对接手册.md](./使用与对接手册.md)。
-
----
-
-## 六、安全声明与许可
-
-- 本项目内置的所有模块名（`alarm-engine`、`topo-builder`、`device-model` 等）、IP（`10.0.0.10`）与凭据均为通用脱敏示例；
-- 生产环境接入前请务必先使用专用只读系统账号与数据库只读账号，并在测试环境验证 `tests/test_core.py` 全部通过；
-- 本项目基于 [MIT License](./LICENSE) 开源。
+本项目基于 [MIT License](./LICENSE) 开源。所有内置示例配置、模块名与 IP 均为通用脱敏数据。

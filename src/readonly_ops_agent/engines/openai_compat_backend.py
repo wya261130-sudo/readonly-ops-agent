@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from wecom_ops_bot.backends.base import (
+from readonly_ops_agent.engines.base import (
     SYSTEM_INSTRUCTIONS,
     BaseTroubleshootBackend,
     GuidancePopper,
@@ -20,9 +20,9 @@ from wecom_ops_bot.backends.base import (
     build_troubleshoot_prompt,
     format_preflight_summary,
 )
-from wecom_ops_bot.config import AppConfig
-from wecom_ops_bot.readonly_ssh import NodeTarget, ReadOnlyCommandError, ReadOnlySSHClient
-from wecom_ops_bot.session_manager import IssueRequest
+from readonly_ops_agent.config import AppConfig
+from readonly_ops_agent.core.readonly_ssh import NodeTarget, ReadOnlyCommandError, ReadOnlySSHClient
+from readonly_ops_agent.core.session_manager import IssueRequest
 
 READONLY_SSH_TOOL_SCHEMA: dict[str, Any] = {
     "type": "function",

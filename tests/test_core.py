@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from wecom_ops_bot.kb_manager import HistoryKBManager
-from wecom_ops_bot.readonly_ssh import ReadOnlyCommandError, validate_readonly_command
-from wecom_ops_bot.session_manager import IssueRequest, SessionManager
+from readonly_ops_agent.core.kb_manager import HistoryKBManager
+from readonly_ops_agent.core.readonly_ssh import ReadOnlyCommandError, validate_readonly_command
+from readonly_ops_agent.core.session_manager import IssueRequest, SessionManager
 
 
 class TestReadOnlySSHGuard:
@@ -119,7 +119,7 @@ class TestSessionTriggerAndArchive:
         assert "0_4171_1_1_0" in payload.problem
 
     def test_custom_fields_like_plan_id_are_preserved_in_prompt(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.backends.base import build_troubleshoot_prompt
+        from readonly_ops_agent.engines.base import build_troubleshoot_prompt
 
         mgr = self._make_manager(tmp_path)
         msg = (
@@ -162,8 +162,8 @@ class TestSessionTriggerAndArchive:
         assert payload2.modules_inferred is True
 
     def test_archive_report_dedup_and_sop_auto_extract(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry
-        from wecom_ops_bot.sop_manager import SOPManager
+        from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry
+        from readonly_ops_agent.core.sop_manager import SOPManager
 
         sop_file = tmp_path / "sop_checklist.md"
         sop_file.write_text(
@@ -279,8 +279,8 @@ class TestBackendRegistryAndHotSwitch:
     """验证可插拔后端热切换、别名映射与持久化。"""
 
     def test_switch_backend_and_model_persists(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.backends.registry import BackendRegistry
-        from wecom_ops_bot.config import AppConfig
+        from readonly_ops_agent.engines.registry import BackendRegistry
+        from readonly_ops_agent.config import AppConfig
 
         cfg = AppConfig(
             wecom_bot_id="",
@@ -342,8 +342,8 @@ class TestAuditLogRendering:
     """验证只读 SSH 拦截/执行审计记录写入与 Markdown 表格渲染。"""
 
     def test_blocked_command_recorded_and_rendered(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry, format_audit_section
-        from wecom_ops_bot.readonly_ssh import ReadOnlySSHClient
+        from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry, format_audit_section
+        from readonly_ops_agent.core.readonly_ssh import ReadOnlySSHClient
 
         audit_file = tmp_path / "audit.jsonl"
         append_audit_entry(
@@ -378,7 +378,7 @@ class TestAuditLogRendering:
         assert "🛡️ 已拦截" in md
 
     def test_audit_redacts_mysql_and_redis_passwords(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry, format_audit_section
+        from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry, format_audit_section
 
         audit_file = tmp_path / "redact.jsonl"
         append_audit_entry(
@@ -418,8 +418,8 @@ class TestAuditLogRendering:
         assert "-a ***" in md
 
     def test_ssh_budget_limit_blocks_excess_calls(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry
-        from wecom_ops_bot.readonly_ssh import ReadOnlySSHClient, SSHBudgetExceededError
+        from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry
+        from readonly_ops_agent.core.readonly_ssh import ReadOnlySSHClient, SSHBudgetExceededError
 
         audit_file = tmp_path / "budget_audit.jsonl"
         for i in range(2):
@@ -443,30 +443,36 @@ class TestAuditLogRendering:
 class TestRunningTaskControls:
     """验证运行中 /stop、/hint（不中断引导）与 /steer（立即转向）控制逻辑。"""
 
-    def test_running_task_stop_hint_steer(self) -> None:
+    def test_running_task_stop_hint_steer(self, tmp_path: Path) -> None:
         import asyncio
+        from readonly_ops_agent.channels.base import ChannelMessage, ChannelResponder
+        from readonly_ops_agent.config import AppConfig
+        from readonly_ops_agent.core.orchestrator import OpsAgentOrchestrator
 
-        from wecom_ops_bot.app import RunningTaskControl
+        class _DummyResp(ChannelResponder):
+            def __init__(self) -> None:
+                self.replies: list[str] = []
+
+            async def send_progress(self, text: str) -> None:
+                pass
+
+            async def send_final(self, text: str) -> None:
+                self.replies.append(text)
+
+        cfg = AppConfig.from_env(None)
+        orch = OpsAgentOrchestrator(config=cfg, project_root=tmp_path)
 
         async def _run() -> None:
-            ctrl = RunningTaskControl(session_key="group:1", req=IssueRequest(endpoint="10.0.0.10:9401"))
-            ctrl.add_guidance("重点看昨天18点后的规则加载日志")
-            assert ctrl.pop_guidance() == ["重点看昨天18点后的规则加载日志"]
-            assert ctrl.pop_guidance() == []
-
-            dummy = asyncio.create_task(asyncio.sleep(10))
-            ctrl.task = dummy
-            ctrl.request_steer("别查主备，直接查规则表")
-            assert ctrl.steer_target == "别查主备，直接查规则表"
-            with pytest.raises(asyncio.CancelledError):
-                await dummy
-
-            dummy2 = asyncio.create_task(asyncio.sleep(10))
-            ctrl2 = RunningTaskControl(session_key="group:2", req=IssueRequest(endpoint="10.0.0.10:9401"), task=dummy2)
-            ctrl2.request_stop()
-            assert ctrl2.stopped_by_user is True
-            with pytest.raises(asyncio.CancelledError):
-                await dummy2
+            r1 = _DummyResp()
+            await orch.handle_message(ChannelMessage("cli", "k1", "u1", "/hint 重点看昨天18点后的规则加载日志"), r1)
+            assert "补充线索" in r1.replies[-1]
+            r2 = _DummyResp()
+            await orch.handle_message(ChannelMessage("cli", "k1", "u1", "/steer 别查主备，直接查规则表"), r2)
+            assert "补充线索" in r2.replies[-1]
+            assert len(orch._guidance_queues["k1"]) == 2
+            r3 = _DummyResp()
+            await orch.handle_message(ChannelMessage("cli", "k1", "u1", "/stop"), r3)
+            assert "没有运行中" in r3.replies[-1]
 
         asyncio.run(_run())
 
@@ -475,7 +481,7 @@ class TestLayer0LogCompressor:
     """验证第 0 层纯代码日志降噪：去空行、滤无意义心跳、合并重复统计次数并保留异常原文。"""
 
     def test_compress_dedup_heartbeat_and_preserve_errors(self) -> None:
-        from wecom_ops_bot.log_compressor import compress_log_output
+        from readonly_ops_agent.core.log_compressor import compress_log_output
 
         raw = "\n".join(
             [
@@ -506,7 +512,7 @@ class TestLayer0LogCompressor:
         assert "HA current status: standby" in compressed
 
     def test_truncate_preserves_tail_fatal_log(self) -> None:
-        from wecom_ops_bot.readonly_ssh import truncate_keep_head_and_tail
+        from readonly_ops_agent.core.readonly_ssh import truncate_keep_head_and_tail
 
         head_part = "HEAD_INFO_LINE\n" * 50
         middle_noise = ("2026-12-07 WARN normal noise line\n") * 500
@@ -521,8 +527,8 @@ class TestDocumentImportAndSOPExtraction:
     """验证直接导入排查文档：提取合法只读命令（过滤重启/写命令）+ 防重落库持久化。"""
 
     def test_import_external_doc_extracts_readonly_cmds_and_persists(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.import_docs import import_documents
-        from wecom_ops_bot.sop_manager import SOPManager
+        from readonly_ops_agent.core.import_docs import import_documents
+        from readonly_ops_agent.core.sop_manager import SOPManager
 
         kb_dir = tmp_path / "kb"
         kb_dir.mkdir()
@@ -565,7 +571,7 @@ class TestModuleCatalogWeComManagement:
     """验证企微 /mod 可视化增删改查、标签路由与 Prompt 按需注入。"""
 
     def test_mod_crud_and_tag_routing(self, tmp_path: Path) -> None:
-        from wecom_ops_bot.module_catalog import ModuleCatalog
+        from readonly_ops_agent.core.module_catalog import ModuleCatalog
 
         cat = ModuleCatalog(tmp_path / "module_catalog.json")
         # 初始应预置默认模块并可可视化列出
@@ -601,7 +607,7 @@ class TestModuleCatalogWeComManagement:
 
 def test_budget_convergence_notices() -> None:
     """验证 50% / 80% / 收尾三档预算收敛提醒，防止过度排查。"""
-    from wecom_ops_bot.readonly_ssh import build_budget_notice
+    from readonly_ops_agent.core.readonly_ssh import build_budget_notice
 
     assert build_budget_notice(10, 50, 40) == ""
     mid = build_budget_notice(25, 50, 25)
@@ -614,7 +620,7 @@ def test_budget_convergence_notices() -> None:
 
 def test_local_ls_detects_running_background_tasks(tmp_path: Path) -> None:
     """验证存在 RUNNING 后台任务时不提前判定 Antigravity 会话结束。"""
-    from wecom_ops_bot.backends.antigravity_backends import LocalLSBackend
+    from readonly_ops_agent.engines.antigravity_backends import LocalLSBackend
 
     t = tmp_path / "transcript.jsonl"
     t.write_text(
@@ -634,7 +640,7 @@ def test_local_ls_detects_running_background_tasks(tmp_path: Path) -> None:
 
 def test_followup_preserves_conv_id_commands_and_extra_notes(tmp_path: Path) -> None:
     """验证追问时透传上轮会话 ID（用于自动归档旧轮次）、已执行命令与自定义条件。"""
-    from wecom_ops_bot.backends.base import build_troubleshoot_prompt
+    from readonly_ops_agent.engines.base import build_troubleshoot_prompt
 
     kb = HistoryKBManager(tmp_path)
     mgr = SessionManager(kb=kb, context_file=tmp_path / "session_context.json")
@@ -663,11 +669,11 @@ def test_followup_preserves_conv_id_commands_and_extra_notes(tmp_path: Path) -> 
 
 def test_preflight_plan_readonly_validation_and_prompt_injection(tmp_path: Path) -> None:
     """验证首轮并发体检计划生成、所有命令通过只读白名单、不扣模型预算且注入 Prompt。"""
-    from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry, format_audit_section
-    from wecom_ops_bot.backends.base import build_troubleshoot_prompt
-    from wecom_ops_bot.module_catalog import ModuleCatalog
-    from wecom_ops_bot.preflight import build_preflight_plan, extract_search_tokens
-    from wecom_ops_bot.readonly_ssh import ReadOnlySSHClient, validate_readonly_command
+    from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry, format_audit_section
+    from readonly_ops_agent.engines.base import build_troubleshoot_prompt
+    from readonly_ops_agent.core.module_catalog import ModuleCatalog
+    from readonly_ops_agent.core.preflight import build_preflight_plan, extract_search_tokens
+    from readonly_ops_agent.core.readonly_ssh import ReadOnlySSHClient, validate_readonly_command
 
     cat = ModuleCatalog(tmp_path / "module_catalog.json")
     req = IssueRequest(
@@ -724,7 +730,7 @@ def test_preflight_plan_readonly_validation_and_prompt_injection(tmp_path: Path)
 
 def test_readonly_allows_stderr_devnull_and_smart_compression(tmp_path: Path) -> None:
     """验证放行 2>/dev/null（其余重定向仍拦截）、智能压缩与历史库低分过滤。"""
-    from wecom_ops_bot.readonly_ssh import ReadOnlyCommandError, should_compress_output, validate_readonly_command
+    from readonly_ops_agent.core.readonly_ssh import ReadOnlyCommandError, should_compress_output, validate_readonly_command
 
     # 放行仅静默 stderr 的 2>/dev/null
     ok_cmd = "grep -aF 'guid-123' /opt/log/xe*.log 2>/dev/null | tail -n 30"
@@ -759,7 +765,7 @@ def test_readonly_allows_stderr_devnull_and_smart_compression(tmp_path: Path) ->
 def test_followup_resilience_and_brief_report_output(tmp_path: Path) -> None:
     """验证追问 24h 不断开、提及内网 IP 不误断、精简卡片输出与查看详情文档。"""
     import time as _time
-    from wecom_ops_bot.report_formatter import extract_brief_summary, format_wecom_brief_reply, save_detail_report
+    from readonly_ops_agent.core.report_formatter import extract_brief_summary, format_wecom_brief_reply, save_detail_report
 
     full_md = (
         "## 结论与根因摘要\n"
@@ -789,7 +795,7 @@ def test_followup_resilience_and_brief_report_output(tmp_path: Path) -> None:
 
     # 验证离线 Word (.docx) 导出与可读性
     from docx import Document
-    from wecom_ops_bot.report_formatter import export_markdown_to_docx
+    from readonly_ops_agent.core.report_formatter import export_markdown_to_docx
 
     docx_path = export_markdown_to_docx(full_md + "\n\n| 时间 | 事件 |\n| :--- | :--- |\n| 16:01 | 断连 |\n", tmp_path / "out.docx")
     assert docx_path.exists() and docx_path.stat().st_size > 1000
@@ -856,7 +862,7 @@ def test_list_and_view_archived_issues_without_ai(tmp_path: Path) -> None:
 
 def test_archive_title_extraction_and_custom_rename(tmp_path: Path) -> None:
     """验证归档标题优先从报告根因提炼，且支持 `确认归档 <自定义名称>` 覆盖。"""
-    from wecom_ops_bot.report_formatter import extract_archive_title
+    from readonly_ops_agent.core.report_formatter import extract_archive_title
 
     md = (
         "## 结论与根因摘要\n"
@@ -872,32 +878,9 @@ def test_archive_title_extraction_and_custom_rename(tmp_path: Path) -> None:
     assert act == "archive_saved" and "自定义根因标题-主备缓存不同步" in str(reply)
 
 
-def test_gui_env_upsert_and_hook_install(tmp_path: Path) -> None:
-    """验证 GUI 保存 .env（保留注释与未修改项）以及安装 Antigravity 自动连接 Hook。"""
-    import json
-    from wecom_ops_bot.gui import install_antigravity_hook, upsert_env_file
-
-    env_file = tmp_path / ".env"
-    env_file.write_text("# 注释保留\nWECOM_BOT_ID=old_id\nCUSTOM_KEEP=123\n", encoding="utf-8")
-    upsert_env_file(env_file, {"WECOM_BOT_ID": "new_id", "AGENT_BACKEND": "openai_compat"})
-    content = env_file.read_text(encoding="utf-8")
-    assert "# 注释保留" in content
-    assert "WECOM_BOT_ID=new_id" in content
-    assert "CUSTOM_KEEP=123" in content
-    assert "AGENT_BACKEND=openai_compat" in content
-
-    hooks_file = tmp_path / "hooks.json"
-    hooks_file.write_text('{"other-hook": {"enabled": true}}', encoding="utf-8")
-    install_antigravity_hook(tmp_path, hooks_path=hooks_file)
-    parsed = json.loads(hooks_file.read_text(encoding="utf-8"))
-    assert "other-hook" in parsed
-    assert "wecom-ops-bot-ls-sync" in parsed
-    assert parsed["wecom-ops-bot-ls-sync"]["enabled"] is True
-
-
 def test_pure_code_tag_reverse_routing_and_mod_match(tmp_path: Path) -> None:
     """验证新增 4 模块与纯代码标签反向路由（IDF 加权、同义词容错、/mod match 秒测）。"""
-    from wecom_ops_bot.module_catalog import ModuleCatalog
+    from readonly_ops_agent.core.module_catalog import ModuleCatalog
 
     cat = ModuleCatalog(tmp_path / "module_catalog.json")
     # 1. 小铃铛 + 位置查询 -> 精准反推 alarm-realtime 与 topo-builder
@@ -920,14 +903,14 @@ def test_pure_code_tag_reverse_routing_and_mod_match(tmp_path: Path) -> None:
 
 def test_multihop_ssh_gate_and_container_cluster_routing(tmp_path: Path) -> None:
     """验证仅双机/多机/容器化集群开放多级跳转，单机拦截，且防注入与 kubectl 写操作拦截。"""
-    from wecom_ops_bot.preflight import build_preflight_plan
-    from wecom_ops_bot.readonly_ssh import (
+    from readonly_ops_agent.core.preflight import build_preflight_plan
+    from readonly_ops_agent.core.readonly_ssh import (
         ReadOnlyCommandError,
         build_multihop_remote_command,
         parse_hops_arg,
         validate_readonly_command,
     )
-    from wecom_ops_bot.session_manager import detect_deploy_mode
+    from readonly_ops_agent.core.session_manager import detect_deploy_mode
 
     # 1. 部署模式识别
     assert detect_deploy_mode("单机环境") == "single"
@@ -997,7 +980,7 @@ def test_multihop_ssh_gate_and_container_cluster_routing(tmp_path: Path) -> None
     assert req2.deploy_mode == "cluster"
 
     # 9. 按部署形态自动分级预算：单机 1x (50)、双机 1.5x (75)、多机/容器集群 2x (100)
-    from wecom_ops_bot.config import AppConfig
+    from readonly_ops_agent.config import AppConfig
 
     cfg = AppConfig.from_env(None)
     cfg_50 = AppConfig(**{**cfg.__dict__, "max_ssh_calls_per_turn": 50})
@@ -1011,8 +994,8 @@ def test_wecom_image_quote_mixed_aes_decrypt_and_prompt(tmp_path: Path) -> None:
     """验证企微 image/mixed/quote 引用图片解析、AES-256-CBC 解密、私聊暂存图与 Prompt 注入。"""
     import base64
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from wecom_ops_bot.backends.base import build_troubleshoot_prompt
-    from wecom_ops_bot.wecom_client import WeComAIBotClient, decrypt_wecom_media, detect_image_suffix
+    from readonly_ops_agent.engines.base import build_troubleshoot_prompt
+    from readonly_ops_agent.channels.wecom_client import WeComAIBotClient, decrypt_wecom_media, detect_image_suffix
 
     # 1. 验证 AES-256-CBC 解密（43 位无等号 Base64 aeskey + PKCS7 填充）
     raw_png = b"\x89PNG\r\n\x1a\n" + b"fake_png_payload_1234567890"
@@ -1071,7 +1054,7 @@ def test_background_task_completion_detection(tmp_path: Path) -> None:
     """验证 append-only transcript 中后台任务完成后不再误判 RUNNING，且未完成时继续等待。"""
     import json
     from datetime import datetime, timedelta, timezone
-    from wecom_ops_bot.backends.antigravity_backends import LocalLSBackend
+    from readonly_ops_agent.engines.antigravity_backends import LocalLSBackend
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     old_iso = (datetime.now(timezone.utc) - timedelta(seconds=300)).strftime("%Y-%m-%dT%H:%M:%SZ")

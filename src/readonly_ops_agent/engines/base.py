@@ -7,9 +7,9 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 
-from wecom_ops_bot.module_catalog import ModuleCatalog
-from wecom_ops_bot.session_manager import IssueRequest
-from wecom_ops_bot.sop_manager import SOPManager
+from readonly_ops_agent.core.module_catalog import ModuleCatalog
+from readonly_ops_agent.core.session_manager import IssueRequest
+from readonly_ops_agent.core.sop_manager import SOPManager
 
 ProgressCallback = Callable[[str], Awaitable[None]]
 GuidancePopper = Callable[[], list[str]]

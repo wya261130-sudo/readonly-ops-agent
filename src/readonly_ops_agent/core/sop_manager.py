@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from wecom_ops_bot.audit_log import load_audit_entries
-from wecom_ops_bot.readonly_ssh import ReadOnlyCommandError, validate_readonly_command
+from readonly_ops_agent.core.audit_log import load_audit_entries
+from readonly_ops_agent.core.readonly_ssh import ReadOnlyCommandError, validate_readonly_command
 
 # 泛化脱敏规则：把具体实例值替换为通用占位符，提取可复用的共性命令模板
 POINT_ID_RE = re.compile(r"\b\d+_\d+(?:_\d+){1,4}\b")

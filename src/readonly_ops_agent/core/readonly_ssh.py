@@ -22,8 +22,8 @@ from typing import Literal
 
 import paramiko
 
-from wecom_ops_bot.audit_log import AuditEntry, append_audit_entry, load_audit_entries
-from wecom_ops_bot.log_compressor import compress_log_output
+from readonly_ops_agent.core.audit_log import AuditEntry, append_audit_entry, load_audit_entries
+from readonly_ops_agent.core.log_compressor import compress_log_output
 
 NodeTarget = Literal["direct", "master", "slave"]
 DeployMode = Literal["single", "dual", "multi", "cluster"]

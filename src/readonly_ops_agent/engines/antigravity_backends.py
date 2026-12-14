@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from wecom_ops_bot.backends.base import (
+from readonly_ops_agent.engines.base import (
     SYSTEM_INSTRUCTIONS,
     BaseTroubleshootBackend,
     GuidancePopper,
@@ -20,9 +20,9 @@ from wecom_ops_bot.backends.base import (
     build_troubleshoot_prompt,
     format_preflight_summary,
 )
-from wecom_ops_bot.config import AppConfig
-from wecom_ops_bot.readonly_ssh import NodeTarget, ReadOnlyCommandError, ReadOnlySSHClient
-from wecom_ops_bot.session_manager import IssueRequest
+from readonly_ops_agent.config import AppConfig
+from readonly_ops_agent.core.readonly_ssh import NodeTarget, ReadOnlyCommandError, ReadOnlySSHClient
+from readonly_ops_agent.core.session_manager import IssueRequest
 
 
 class DryRunBackend(BaseTroubleshootBackend):
@@ -155,12 +155,12 @@ class LocalLSBackend(BaseTroubleshootBackend):
         if getattr(sys, "frozen", False):
             venv_py = self.project_root / ".venv" / "Scripts" / "python.exe"
             if venv_py.exists():
-                return f'"{venv_py}" -m wecom_ops_bot.readonly_ssh'
+                return f'"{venv_py}" -m readonly_ops_agent.core.readonly_ssh'
             import shutil
 
             sys_py = shutil.which("python") or "python"
-            return f'"{sys_py}" -m wecom_ops_bot.readonly_ssh'
-        return f'"{sys.executable}" -m wecom_ops_bot.readonly_ssh'
+            return f'"{sys_py}" -m readonly_ops_agent.core.readonly_ssh'
+        return f'"{sys.executable}" -m readonly_ops_agent.core.readonly_ssh'
 
     async def troubleshoot(
         self,

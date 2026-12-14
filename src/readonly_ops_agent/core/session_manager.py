@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from wecom_ops_bot.kb_manager import HistoryKBManager, SearchHit
-from wecom_ops_bot.module_catalog import ModuleCatalog
-from wecom_ops_bot.sop_manager import SOPManager
+from readonly_ops_agent.core.kb_manager import HistoryKBManager, SearchHit
+from readonly_ops_agent.core.module_catalog import ModuleCatalog
+from readonly_ops_agent.core.sop_manager import SOPManager
 
 DeployMode = Literal["single", "dual", "multi", "cluster"]
 VALID_DEPLOY_MODES = {"single", "dual", "multi", "cluster"}
