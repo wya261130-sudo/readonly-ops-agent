@@ -60,6 +60,14 @@ class AppConfig:
     webhook_port: int = 8080
     webhook_token: str = ""
 
+    # 知识库模式：local（本地自定义目录，默认）/ weknora（在线 WeKnora）/ hybrid（双库联合）
+    kb_mode: str = "local"
+    weknora_kb_url: str = ""
+    weknora_api_key: str = ""
+    weknora_email: str = ""
+    weknora_password: str = ""
+    weknora_tag_name: str = ""
+
     def effective_max_ssh_calls(self, deploy_mode: str = "single") -> int:
         """按部署形态自动分级计算单轮只读 SSH 步数预算（单机 1x、双机 1.5x、多机/容器集群 2x）。"""
         base = self.max_ssh_calls_per_turn
@@ -124,4 +132,10 @@ class AppConfig:
             codex_sandbox=os.getenv("CODEX_SANDBOX", "danger-full-access").strip(),
             codex_timeout=int(os.getenv("CODEX_TIMEOUT", "600")),
             codex_max_auto_resumes=int(os.getenv("CODEX_MAX_AUTO_RESUMES", "3")),
+            kb_mode=os.getenv("KB_MODE", "local").strip().lower() or "local",
+            weknora_kb_url=os.getenv("WEKNORA_KB_URL", "").strip(),
+            weknora_api_key=os.getenv("WEKNORA_API_KEY", "").strip(),
+            weknora_email=os.getenv("WEKNORA_EMAIL", "").strip(),
+            weknora_password=os.getenv("WEKNORA_PASSWORD", ""),
+            weknora_tag_name=os.getenv("WEKNORA_TAG_NAME", "").strip(),
         )

@@ -39,9 +39,11 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("包管理变更", re.compile(r"(?:^|[;&|]\s*)(?:apt|apt-get|yum|dnf|rpm|pip|pip3|npm|dpkg)\s+(?:install|remove|purge|upgrade|uninstall)\b")),
     ("数据库写操作", re.compile(r"\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE|INDEX)|ALTER\s+TABLE|TRUNCATE\s+TABLE|CREATE\s+(?:TABLE|DATABASE|USER)|GRANT\s+|REVOKE\s+|FLUSH\s+|SET\s+GLOBAL)\b", re.IGNORECASE)),
     ("容器/K8s 写操作", re.compile(r"\bdocker\s+(?:rm|rmi|stop|kill|restart|start|run|exec\s+.*(?:rm|kill|sed\s+-i)|compose\s+(?:up|down|restart))\b|\bkubectl\s+(?:apply|delete|create|patch|edit|replace|scale|rollout|drain|cordon|uncordon|taint|label|annotate)\b")),
+    ("压缩包写盘或命令执行", re.compile(r"\btar\b[^\n;|&]*(?:-[^\s]*[cruAI]|--create|--append|--update|--delete|--to-command|--checkpoint-action)|\btcpdump\b[^\n;|&]*\s-[wWCGz]\b")),
 )
 
 SAFE_HOP_RE = re.compile(r"^[A-Za-z0-9._:@/-]+$")
+SLOW_SCAN_RE = re.compile(r"(?:^|[|]\s*)(?:timeout\s+\S+\s+)?(?:zgrep|zcat|xzcat|bzcat|tar|unzip|gzip)\b")
 
 
 def redact_secrets(text: str) -> str:
@@ -149,9 +151,10 @@ def exec_readonly_ssh(
         chan = transport.open_session()
         chan.exec_command(command)
 
+        eff_timeout = max(command_timeout, 180) if SLOW_SCAN_RE.search(command) else command_timeout
         out_chunks: list[bytes] = []
         err_chunks: list[bytes] = []
-        deadline = time.monotonic() + command_timeout
+        deadline = time.monotonic() + eff_timeout
         while True:
             while chan.recv_ready():
                 out_chunks.append(chan.recv(65536))
@@ -161,7 +164,7 @@ def exec_readonly_ssh(
                 break
             if time.monotonic() > deadline:
                 chan.close()
-                raise TimeoutError(f"只读命令超过 {command_timeout}s 硬超时已主动终止，请缩小检索范围。")
+                raise TimeoutError(f"只读命令超过 {eff_timeout}s 硬超时已主动终止，请缩小检索范围。")
             time.sleep(0.05)
 
         exit_code = chan.recv_exit_status()

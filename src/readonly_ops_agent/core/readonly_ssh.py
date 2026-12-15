@@ -58,6 +58,11 @@ ALLOWED_BASE_COMMANDS: set[str] = {
     "fgrep",
     "zgrep",
     "zcat",
+    "xzcat",
+    "bzcat",
+    "tar",
+    "unzip",
+    "gzip",
     "ls",
     "stat",
     "file",
@@ -75,6 +80,10 @@ ALLOWED_BASE_COMMANDS: set[str] = {
     "uniq",
     "tr",
     "strings",
+    "hexdump",
+    "xxd",
+    "diff",
+    "jq",
     # 进程、网络、系统状态只读
     "ps",
     "top",
@@ -83,10 +92,21 @@ ALLOWED_BASE_COMMANDS: set[str] = {
     "df",
     "ss",
     "netstat",
+    "tcpdump",
+    "ping",
+    "traceroute",
+    "dig",
+    "nslookup",
+    "ethtool",
+    "arp",
     "ip",
     "ifconfig",
     "route",
     "lsof",
+    "iostat",
+    "vmstat",
+    "mpstat",
+    "sar",
     "hostname",
     "uname",
     "date",
@@ -103,6 +123,7 @@ ALLOWED_BASE_COMMANDS: set[str] = {
     "pwd",
     "which",
     "whereis",
+    "timeout",
     # 服务/容器/日志只读（会进一步校验子命令）
     "systemctl",
     "service",
@@ -396,10 +417,192 @@ def _validate_single_segment(segment: str) -> None:
         if re.search(r"\b(INTO\s+OUTFILE|INTO\s+DUMPFILE|INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|SET\s+GLOBAL)\b", sql, re.IGNORECASE):
             raise ReadOnlyCommandError("mysql 查询包含写操作关键字，已拒绝")
 
+    elif cmd_name == "tar":
+        _validate_tar_args(args)
+
+    elif cmd_name == "unzip":
+        _validate_unzip_args(args)
+
+    elif cmd_name == "gzip":
+        _validate_gzip_args(args)
+
+    elif cmd_name == "tcpdump":
+        _validate_tcpdump_args(args)
+
+    elif cmd_name == "ping":
+        has_count = any(a == "-c" or (a.startswith("-c") and a[2:].isdigit()) for a in args)
+        if not has_count:
+            raise ReadOnlyCommandError("ping 必须指定 -c <次数>（如 ping -c 4 <host>），禁止无限运行")
+
+    elif cmd_name == "timeout":
+        _validate_timeout_args(args)
+
+
+def _extract_tar_short_flags(args: list[str]) -> set[str]:
+    """提取 tar 短选项字符（兼容 `tar -ztvf` 及无短横旧式 `tar ztvf`）。"""
+    flags: set[str] = set()
+    for idx, a in enumerate(args):
+        if a == "--":
+            break
+        if a.startswith("--"):
+            continue
+        if a.startswith("-") and len(a) > 1:
+            # 跳过 -f / -C 后紧跟的参数值（仅收集字母开关）
+            for ch in a[1:]:
+                flags.add(ch)
+                if ch in {"f", "C", "T", "X"}:
+                    break
+        elif idx == 0 and re.fullmatch(r"[A-Za-z]+", a):
+            for ch in a:
+                flags.add(ch)
+                if ch in {"f", "C", "T", "X"}:
+                    break
+    return flags
+
+
+def _validate_tar_args(args: list[str]) -> None:
+    if not args:
+        raise ReadOnlyCommandError("tar 缺少参数，仅允许 -t（列出目录）或 -xO（解压到标准输出）只读模式")
+    forbidden_long = (
+        "--create",
+        "--append",
+        "--update",
+        "--delete",
+        "--concatenate",
+        "--catenate",
+        "--to-command",
+        "--checkpoint-action",
+        "--rsh-command",
+        "--use-compress-program",
+        "--remove-files",
+    )
+    for a in args:
+        low = a.lower()
+        if any(low == fl or low.startswith(fl + "=") for fl in forbidden_long):
+            raise ReadOnlyCommandError(f"tar 禁止写盘或命令执行参数 `{a}`")
+
+    short_flags = _extract_tar_short_flags(args)
+    if short_flags & {"c", "r", "u", "A", "I"}:
+        raise ReadOnlyCommandError("tar 禁止创建/追加/更新归档或自定义压缩程序（-c/-r/-u/-A/-I）")
+
+    is_list = ("t" in short_flags) or ("--list" in args)
+    is_extract = ("x" in short_flags) or ("--extract" in args) or ("--get" in args)
+    to_stdout = ("O" in short_flags) or ("--to-stdout" in args)
+
+    if is_list and not is_extract:
+        return
+    if is_extract and to_stdout:
+        return
+    if is_extract and not to_stdout:
+        raise ReadOnlyCommandError("tar 解压禁止直接写盘，请加上 -O / --to-stdout 输出到标准输出（如 tar -xOf backup.tar.gz path/to/file）")
+    raise ReadOnlyCommandError("tar 仅允许只读列目录（-t/--list）或解压到标准输出（-xO/--to-stdout）")
+
+
+def _validate_unzip_args(args: list[str]) -> None:
+    if not args:
+        raise ReadOnlyCommandError("unzip 仅允许只读模式（-l 列目录 / -p 解压到标准输出 / -t 校验）")
+    if any(a == "-d" or a.startswith("-d") for a in args):
+        raise ReadOnlyCommandError("unzip 禁止 -d 解压落盘")
+    readonly_flags = {"-l", "-v", "-p", "-c", "-t", "-Z"}
+    if not any(a in readonly_flags for a in args):
+        raise ReadOnlyCommandError("unzip 禁止直接解压落盘，仅允许 -l（列表）/-p（输出到 stdout）/-t（测试）")
+
+
+def _validate_gzip_args(args: list[str]) -> None:
+    short_flags: set[str] = set()
+    for a in args:
+        if a.startswith("-") and not a.startswith("--"):
+            short_flags.update(a[1:])
+    if ("l" in short_flags or "--list" in args) or ("t" in short_flags or "--test" in args):
+        return
+    has_decompress = ("d" in short_flags) or ("--decompress" in args) or ("--uncompress" in args)
+    has_stdout = ("c" in short_flags) or ("--stdout" in args) or ("--to-stdout" in args)
+    if has_decompress and has_stdout:
+        return
+    raise ReadOnlyCommandError("gzip 仅允许 -l（列表）、-t（测试）或 -dc（解压到标准输出，不修改原文件）")
+
+
+def _validate_tcpdump_args(args: list[str], wrapped_by_timeout: bool = False) -> None:
+    forbidden_flags = {"-w", "-W", "-C", "-G", "-z", "--postrotate-command"}
+    for a in args:
+        if a in forbidden_flags or any(a.startswith(f + "=") for f in ("--postrotate-command",)):
+            raise ReadOnlyCommandError(f"tcpdump 禁止写文件或执行外部脚本参数 `{a}`")
+        if len(a) > 2 and a[:2] in {"-w", "-W", "-C", "-G", "-z"}:
+            raise ReadOnlyCommandError(f"tcpdump 禁止写文件或执行外部脚本参数 `{a}`")
+
+    # 读取已有 pcap 文件（-r）天然会结束；实时抓包必须带 -c 限制包数或由 timeout 包裹
+    has_read_file = any(a == "-r" or a.startswith("-r") for a in args)
+    if has_read_file or wrapped_by_timeout:
+        return
+
+    count_val: int | None = None
+    for idx, a in enumerate(args):
+        if a == "-c" and idx + 1 < len(args) and args[idx + 1].isdigit():
+            count_val = int(args[idx + 1])
+            break
+        if a.startswith("-c") and a[2:].isdigit():
+            count_val = int(a[2:])
+            break
+    if count_val is None:
+        raise ReadOnlyCommandError(
+            "tcpdump 实时抓包必须指定 -c <包数> 或用 `timeout <秒> tcpdump ...` 包裹，防止无限阻塞"
+        )
+    if count_val <= 0 or count_val > 5000:
+        raise ReadOnlyCommandError(f"tcpdump -c 抓包条数必须在 1~5000 之间（当前 {count_val}）")
+
+
+def _validate_timeout_args(args: list[str]) -> None:
+    # 跳过 timeout 自身的可选标志，定位 <duration> 和 <subcommand>
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        if args[idx] in {"-k", "-s", "--kill-after", "--signal"}:
+            idx += 2
+        else:
+            idx += 1
+    if idx + 1 >= len(args):
+        raise ReadOnlyCommandError("timeout 用法错误，期望：`timeout <秒数> <只读命令>`")
+    duration = args[idx]
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)s?", duration)
+    if not m or float(m.group(1)) <= 0 or float(m.group(1)) > 300:
+        raise ReadOnlyCommandError(f"timeout 时长必须在 1~300 秒内（当前 `{duration}`）")
+    sub_tokens = args[idx + 1 :]
+    sub_cmd_name = sub_tokens[0].rsplit("/", 1)[-1]
+    if sub_cmd_name == "timeout":
+        raise ReadOnlyCommandError("禁止嵌套使用 timeout")
+    if sub_cmd_name == "tcpdump":
+        _validate_tcpdump_args(sub_tokens[1:], wrapped_by_timeout=True)
+        return
+    sub_seg = " ".join(shlex.quote(t) for t in sub_tokens)
+    _validate_single_segment(sub_seg)
+
+
+SLOW_SCAN_BASE_CMDS = frozenset({"zgrep", "zcat", "xzcat", "bzcat", "tar", "unzip", "gzip"})
+MIN_SLOW_SCAN_TIMEOUT = 180
+
+
+def effective_command_timeout(command: str, base_timeout: int) -> int:
+    """对 zgrep / zcat / tar 等大压缩包扫描命令自动放宽超时上限（至少 180s），普通命令保持 base_timeout。"""
+    for seg in _split_pipeline(command):
+        try:
+            tokens = shlex.split(seg, posix=True)
+        except ValueError:
+            tokens = seg.split()
+        if not tokens:
+            continue
+        cmd_name = tokens[0].rsplit("/", 1)[-1]
+        if cmd_name == "timeout":
+            for tok in tokens[1:]:
+                if not tok.startswith("-") and not re.fullmatch(r"\d+(?:\.\d+)?s?", tok):
+                    cmd_name = tok.rsplit("/", 1)[-1]
+                    break
+        if cmd_name in SLOW_SCAN_BASE_CMDS:
+            return max(base_timeout, MIN_SLOW_SCAN_TIMEOUT)
+    return base_timeout
+
 
 SAFE_STDERR_DEVNULL_RE = re.compile(r"(?:^|\s)2\s*>\s*/dev/null(?=\s|\||$)")
 NO_COMPRESS_BASE_CMDS = frozenset(
-    {"mysql", "redis-cli", "cat", "head", "ls", "ps", "df", "free", "ss", "netstat", "stat", "file"}
+    {"mysql", "redis-cli", "cat", "head", "ls", "ps", "df", "free", "ss", "netstat", "stat", "file", "tar", "unzip", "jq", "diff"}
 )
 
 
@@ -459,7 +662,7 @@ def truncate_keep_head_and_tail(text: str, max_chars: int) -> tuple[str, bool]:
 
 
 def parse_host_port(endpoint: str, default_port: int = 22) -> tuple[str, int]:
-    """解析 `10.0.0.10:20010` 或 `10.0.0.10` 格式。"""
+    """解析 `10.0.0.10:2222` 或 `10.0.0.10` 格式。"""
     text = endpoint.strip()
     if ":" in text:
         host, port_str = text.rsplit(":", 1)
@@ -578,7 +781,7 @@ class ReadOnlySSHClient:
         self,
         endpoint: str,
         username: str = "root",
-        password: str = "your-ssh-password",
+        password: str = "",
         default_port: int = 22,
         connect_timeout: int = 10,
         command_timeout: int = 60,
@@ -677,12 +880,13 @@ class ReadOnlySSHClient:
                 look_for_keys=False,
                 allow_agent=False,
             )
-            _, stdout_ch, stderr_ch = client.exec_command(remote_cmd, timeout=self.command_timeout)
+            eff_timeout = effective_command_timeout(validated, self.command_timeout)
+            _, stdout_ch, stderr_ch = client.exec_command(remote_cmd, timeout=eff_timeout)
             chan = stdout_ch.channel
             chan.settimeout(1.0)
             out_chunks: list[bytes] = []
             err_chunks: list[bytes] = []
-            deadline = time.monotonic() + self.command_timeout
+            deadline = time.monotonic() + eff_timeout
             max_raw_bytes = max(self.max_output_chars * 8, 256_000)
             out_size = 0
             err_size = 0
@@ -711,7 +915,7 @@ class ReadOnlySSHClient:
                 if time.monotonic() > deadline:
                     chan.close()
                     raise TimeoutError(
-                        f"SSH 只读命令执行超过 {self.command_timeout}s 已强制中断，请缩小检索范围（如改用 tail/head 或指定时间关键字）。"
+                        f"SSH 只读命令执行超过 {eff_timeout}s 已强制中断，请缩小检索范围（如改用 tail/head、指定单文件或时间关键字）。"
                     )
                 if not progressed:
                     time.sleep(0.05)
@@ -779,9 +983,9 @@ def build_budget_notice(used_calls: int, max_calls: int, remaining_calls: int) -
 def main() -> None:
     """提供给 Agent/命令行直接调用的只读 SSH 工具入口。"""
     parser = argparse.ArgumentParser(description="只读 SSH 安全执行工具")
-    parser.add_argument("--endpoint", required=True, help="目标地址，如 10.0.0.10:20010")
+    parser.add_argument("--endpoint", required=True, help="目标地址，如 10.0.0.10:2222")
     parser.add_argument("--user", default="root", help="SSH 用户名，默认 root")
-    parser.add_argument("--password", default="your-ssh-password", help="SSH 密码")
+    parser.add_argument("--password", default="", help="SSH 密码")
     parser.add_argument("--node", choices=["direct", "master", "slave"], default="direct")
     parser.add_argument(
         "--deploy-mode",

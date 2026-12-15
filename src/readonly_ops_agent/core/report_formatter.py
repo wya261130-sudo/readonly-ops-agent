@@ -135,6 +135,7 @@ def format_wecom_brief_reply(
     duration_seconds: int,
     is_followup: bool = False,
     followup_round: int = 0,
+    conv_id: str = "",
 ) -> str:
     """组装发往企业微信的精简版排查卡片（只展示结论与根因，详情指向落盘文档）。"""
     brief = extract_brief_summary(report, max_chars=1200)
@@ -147,17 +148,21 @@ def format_wecom_brief_reply(
         if is_followup and followup_round > 0
         else f"### 排查结论与根因（`{endpoint}` / {mod_str}）"
     )
+    short_cid = (conv_id or "").strip()[:8]
     audit_tip = f"耗时 `{duration_seconds}s` · 只读命令 `{executed}` 条"
     if blocked > 0:
         audit_tip += f" · 安全拦截 `{blocked}` 条"
+    if short_cid:
+        audit_tip += f" · 会话ID `{short_cid}`"
 
+    resume_hint = f" ｜ 私聊发 **`/resume {short_cid}`** 跨窗口续问" if short_cid else ""
     return (
         f"{title_line}\n\n"
         f"{brief}\n\n"
         f"---\n"
         f"- **执行概况**：{audit_tip}（全程只读）\n"
         f"- **📄 获取离线完整报告**：回复 **`下载文档`**（Word `.docx`）或 **`下载文档 md`**（Markdown）即可直接下载\n"
-        f"> 其他操作：回复 **`查看详情`** 展开全文 ｜ 直接发消息继续**追问** ｜ 回复 **`确认归档`** 入库 ｜ 发 **`新问题`** 切换环境"
+        f"> 其他操作：回复 **`查看详情`** 展开全文 ｜ 直接发消息继续**追问** ｜ 回复 **`确认归档`** 入库{resume_hint} ｜ 发 **`新问题`** 切换环境"
     )
 
 

@@ -333,24 +333,33 @@ class LocalLSBackend(BaseTroubleshootBackend):
             if has_bg_tasks:
                 seen_running = True
 
-            latest_reply = self._read_latest_planner_reply(brain_dir)
+            latest_reply = self._read_latest_planner_reply(brain_dir, require_terminal=True)
             if latest_reply:
                 if latest_reply == last_reply_snapshot:
                     stable_reply_ticks += 1
                 else:
                     last_reply_snapshot = latest_reply
                     stable_reply_ticks = 0
+            else:
+                last_reply_snapshot = ""
+                stable_reply_ticks = 0
 
-            # 判定完成：明确 IDLE 且无未完成的后台任务，且已产生回复/运行过
+            # 判定完成：明确 IDLE 且无未完成的后台任务，且已产生终态回复
             is_idle = run_state in {"RUN_STATE_IDLE", ""} and not has_bg_tasks
-            if is_idle and latest_reply and (seen_running or stable_reply_ticks >= 3 or elapsed >= 12):
-                return latest_reply
+            looks_interim = bool(latest_reply) and self._looks_like_interim_notice(latest_reply)
+            if is_idle and latest_reply:
+                if looks_interim:
+                    if stable_reply_ticks >= 5:
+                        return latest_reply
+                elif seen_running or stable_reply_ticks >= 3 or elapsed >= 12:
+                    return latest_reply
             if run_state == "RUN_STATE_IDLE" and not has_bg_tasks and (seen_running or elapsed >= 20):
                 await asyncio.sleep(1.5)
-                latest_reply = self._read_latest_planner_reply(brain_dir)
-                if latest_reply:
+                latest_reply = self._read_latest_planner_reply(brain_dir, require_terminal=True)
+                if latest_reply and not self._looks_like_interim_notice(latest_reply):
                     return latest_reply
-                break
+                if not self._has_running_background_tasks(brain_dir) and latest_reply and stable_reply_ticks >= 5:
+                    return latest_reply
 
             if on_progress and elapsed % 10 == 0:
                 if has_bg_tasks:
@@ -495,7 +504,32 @@ class LocalLSBackend(BaseTroubleshootBackend):
         return False
 
     @staticmethod
-    def _read_latest_planner_reply(logs_dir: Path) -> str:
+    def _looks_like_interim_notice(content: str) -> bool:
+        text = (content or "").strip()
+        if not text or len(text) > 400:
+            return False
+        if LocalLSBackend._looks_like_final_report(text):
+            return False
+        low = text.lower()
+        return any(
+            k in low
+            for k in (
+                "waiting for",
+                "please wait",
+                "inspecting",
+                "in progress",
+                "请稍候",
+                "请稍等",
+                "正在排查",
+                "正在核查",
+                "正在等待",
+                "正在通过只读方式",
+                "后台命令",
+            )
+        )
+
+    @staticmethod
+    def _read_latest_planner_reply(logs_dir: Path, require_terminal: bool = True) -> str:
         for filename in ("transcript_full.jsonl", "transcript.jsonl"):
             path = logs_dir / filename
             if not path.exists():
@@ -511,8 +545,18 @@ class LocalLSBackend(BaseTroubleshootBackend):
                     item = json.loads(raw_line)
                 except json.JSONDecodeError:
                     continue
-                if item.get("type") == "PLANNER_RESPONSE":
+                step_type = item.get("type")
+                if step_type == "PLANNER_RESPONSE":
                     content = (item.get("content") or "").strip()
-                    if content:
+                    has_tools = bool(item.get("tool_calls"))
+                    status = str(item.get("status") or "")
+                    if not require_terminal:
+                        if content:
+                            return content
+                        continue
+                    if content and not has_tools and status in {"DONE", ""}:
                         return content
+                    return ""
+                if require_terminal:
+                    return ""
         return ""

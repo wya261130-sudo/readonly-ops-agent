@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -27,9 +28,36 @@ from readonly_ops_agent.core.report_formatter import (
 )
 from readonly_ops_agent.core.session_manager import IssueRequest, SessionManager
 from readonly_ops_agent.core.sop_manager import SOPManager
+from readonly_ops_agent.core.weknora_kb import create_kb_manager
 from readonly_ops_agent.engines import EngineRegistry
 
 logger = logging.getLogger(__name__)
+
+HELP_CMD_RE = re.compile(
+    r"^(?:/help|/commands|/menu|帮助|指令|命令|菜单|用法|指令列表|所有指令|帮助文档)[?？!！。.\s]*$",
+    re.IGNORECASE,
+)
+
+
+def build_help_markdown() -> str:
+    """生成常用场景与全部指令速查手册。"""
+    return (
+        "### 📖 只读运维排查 Agent — 常用场景与指令手册\n\n"
+        "#### 🎯 常用场景速查\n"
+        "1. **发起排查**：发送包含 `环境信息`、`问题描述`、`需求` 的消息（可附 `涉及模块`、`设备/测点`、`部署形态：双机/容器集群` 及报错截图）。\n"
+        "2. **带图排查**：群聊右键「引用」截图再 `@机器人` 或同框图文一起发送；私聊直接先发图再发字自动关联。\n"
+        "3. **多轮追问（24h 有效）**：直接发文字自动沿用同一环境与上下文；跨窗口续问（群聊转私聊）发 `/resume` 选择会话编号或会话 ID。\n"
+        "4. **运行中干预**：`/hint <线索>`（不中断排队接力）｜ `/steer <方向>`（立即转向）｜ `/stop`（立即停止）。\n"
+        "5. **导出与归档**：`查看详情` ｜ `下载文档 [docx|md]` ｜ `确认归档 [标题]`（支持本地 / 在线 WeKnora / 双库模式）。\n"
+        "6. **知识库浏览**：`查看已归档` / `/kb [关键词]` ｜ `查看归档 <编号>` ｜ `下载归档 <编号>`。\n\n"
+        "---\n\n"
+        "#### 📋 全部指令速查\n"
+        "- **会话与排查**：`新问题` / `/reset` ｜ `/resume [编号或会话ID]`\n"
+        "- **运行中控制**：`/stop` ｜ `/hint <线索>` ｜ `/steer <方向>`\n"
+        "- **报告与归档**：`查看详情` / `/detail` ｜ `下载文档 [docx|md]` ｜ `确认归档 [标题]`\n"
+        "- **知识库与模块**：`查看已归档` / `/kb [关键词]` ｜ `/mod`（模块目录管理）\n"
+        "- **系统与运维**：`/help` ｜ `/status` ｜ `/use <引擎>` ｜ `/model <模型>` ｜ `/reload` ｜ `/metrics`"
+    )
 
 
 class OpsAgentOrchestrator:
@@ -43,7 +71,7 @@ class OpsAgentOrchestrator:
     ) -> None:
         self.config = config
         self.project_root = project_root
-        self.kb = HistoryKBManager(config.history_kb_dir)
+        self.kb = create_kb_manager(config, project_root=project_root)
         self.kb.reload()
         self.module_catalog = ModuleCatalog(project_root / "module_catalog.json")
         self.sop = SOPManager(project_root / "sop_checklist.md")
@@ -65,7 +93,10 @@ class OpsAgentOrchestrator:
         text = (msg.text or "").strip()
         conv_key = msg.conversation_key
 
-        # 1. 运行中控制指令（/stop, /hint, /steer）
+        # 1. 帮助手册与斜杠控制指令（/help, /status, /resume, /stop, /hint, /steer）
+        if HELP_CMD_RE.match(text):
+            await responder.send_final(build_help_markdown())
+            return
         if text.startswith("/"):
             handled = await self._handle_slash_command(conv_key, text, responder)
             if handled:
@@ -120,14 +151,24 @@ class OpsAgentOrchestrator:
 
         if cmd == "/status":
             engines_desc = "\n".join(f"- `{k}`：{v}" for k, v in self.engines.list_backends().items())
+            kb_source = getattr(self.kb, "source_label", str(self.config.history_kb_dir))
             await responder.send_final(
                 f"### 运行状态\n"
                 f"- 当前底层引擎：`{self.engines.active_backend}`\n"
                 f"- 当前模型：`{self.engines.active_model}`\n"
-                f"- 并发上限：`{self.config.max_concurrent_tasks}`（活跃任务：`{len(self._active_tasks)}`）\n"
-                f"- 知识库文档数：`{len(self.kb.records)}`\n\n"
-                f"**可用底层引擎（`/use <引擎名>` 热切换）**\n{engines_desc}"
+                f"- 知识库模式：`{self.config.kb_mode}` ｜ {kb_source}（`{len(self.kb.docs)}` 篇）\n"
+                f"- 并发上限：`{self.config.max_concurrent_tasks}`（活跃任务：`{len(self._active_tasks)}`）\n\n"
+                f"**可用底层引擎（`/use <引擎名>` 热切换）**\n{engines_desc}\n\n"
+                f"> 发送 `/help` 查看常用场景与全部指令手册"
             )
+            return True
+
+        if cmd == "/resume":
+            if not arg:
+                await responder.send_final(self.sessions.format_recent_sessions())
+            else:
+                _, msg = self.sessions.resume_session_into(conv_key, arg)
+                await responder.send_final(msg)
             return True
 
         if cmd == "/use" and arg:

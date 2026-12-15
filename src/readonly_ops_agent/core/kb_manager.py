@@ -35,6 +35,9 @@ class KnowledgeDoc:
     title: str
     content: str
     modules: list[str] = field(default_factory=list)
+    remote_id: str = ""
+    updated_at: float = 0.0
+    file_type: str = ""
 
 
 @dataclass

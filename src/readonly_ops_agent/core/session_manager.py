@@ -542,6 +542,111 @@ class SessionManager:
                     pass
         return title, None, ctx.last_report
 
+    def list_recent_sessions(self) -> list[tuple[str, CompletedContext]]:
+        """返回 24 小时内所有有效的排查会话上下文（按完成时间倒序）。"""
+        now = time.time()
+        items: list[tuple[str, CompletedContext]] = []
+        for sk, st in self._sessions.items():
+            ctx = st.last_completed
+            if ctx is None or (now - ctx.completed_at) > self.followup_ttl_seconds:
+                continue
+            items.append((sk, ctx))
+        items.sort(key=lambda pair: pair[1].completed_at, reverse=True)
+        return items
+
+    def format_recent_sessions(self) -> str:
+        """渲染可跨窗口接管的最近排查会话列表。"""
+        items = self.list_recent_sessions()
+        if not items:
+            return "最近 24 小时内暂无可接管的排查会话。"
+        lines = ["### 最近 24 小时排查会话（支持跨窗口接管续问）", ""]
+        for idx, (sk, ctx) in enumerate(items[:15], 1):
+            scope = "群聊" if sk.startswith("group:") else "私聊"
+            cid = (ctx.last_conv_id or "")[:8] or "无ID"
+            ep = ctx.request.endpoint or "未知环境"
+            prob = (ctx.request.problem or "未命名问题").replace("\n", " ")[:45]
+            rd = f"第 {ctx.round_count} 轮" if ctx.round_count > 0 else "首轮"
+            lines.append(f"{idx}. [{scope}] **{prob}**（`{ep}` ｜ {rd} ｜ 会话ID `{cid}`）")
+        lines.extend(
+            [
+                "",
+                "> 回复 **`/resume <编号>`** 或 **`/resume <会话ID前8位>`**（如 `/resume 1`）即可将该会话上下文接管到当前窗口继续追问、下载或归档。",
+            ]
+        )
+        return "\n".join(lines)
+
+    def resume_session_into(self, target_session_key: str, selector: str) -> tuple[bool, str]:
+        """按编号或会话 ID 前缀将源会话的排查上下文复制到当前窗口（不破坏原窗口）。"""
+        sel = selector.strip().lower()
+        items = self.list_recent_sessions()
+        if not items:
+            return False, "最近 24 小时内暂无可接管的排查会话。"
+
+        matched: tuple[str, CompletedContext] | None = None
+        if sel.isdigit():
+            idx = int(sel)
+            if 1 <= idx <= len(items):
+                matched = items[idx - 1]
+        else:
+            for sk, ctx in items:
+                if ctx.last_conv_id and ctx.last_conv_id.lower().startswith(sel):
+                    matched = (sk, ctx)
+                    break
+
+        if matched is None:
+            return False, f"❌ 未找到编号或会话 ID 匹配 `{selector}` 的排查记录，发送 `/resume` 查看列表。"
+
+        src_key, src_ctx = matched
+        cloned_req = IssueRequest(
+            endpoint=src_ctx.request.endpoint,
+            ssh_user=src_ctx.request.ssh_user,
+            ssh_password=src_ctx.request.ssh_password,
+            deploy_mode=src_ctx.request.deploy_mode,
+            modules=list(src_ctx.request.modules),
+            modules_inferred=src_ctx.request.modules_inferred,
+            device_or_point=src_ctx.request.device_or_point,
+            problem=src_ctx.request.problem,
+            requirement=src_ctx.request.requirement,
+            extra_notes=list(src_ctx.request.extra_notes),
+            raw_messages=list(src_ctx.request.raw_messages),
+        )
+        cloned_ctx = CompletedContext(
+            request=cloned_req,
+            last_report=src_ctx.last_report,
+            round_count=src_ctx.round_count,
+            codex_session_id=src_ctx.codex_session_id,
+            last_conv_id=src_ctx.last_conv_id,
+            last_commands=list(src_ctx.last_commands),
+            last_detail_path=src_ctx.last_detail_path,
+            completed_at=time.time(),
+        )
+        dst_state = self._get_session(target_session_key)
+        dst_state.last_completed = cloned_ctx
+        dst_state.draft = IssueRequest()
+        dst_state.draft_updated_at = 0.0
+
+        src_state = self._sessions.get(src_key)
+        if src_state and src_state.pending_archive is not None:
+            pa = src_state.pending_archive
+            dst_state.pending_archive = PendingArchive(
+                title=pa.title,
+                markdown_content=pa.markdown_content,
+                modules=list(pa.modules),
+                problem=pa.problem,
+                audit_file=pa.audit_file,
+            )
+        self._save_persisted_contexts()
+
+        cid = (cloned_ctx.last_conv_id or "")[:8] or "无ID"
+        scope = "群聊" if src_key.startswith("group:") else "私聊"
+        return (
+            True,
+            f"✅ 已接管来自{scope}的排查上下文：\n"
+            f"- **问题**：{cloned_req.problem}\n"
+            f"- **环境**：`{cloned_req.endpoint}` ｜ **会话ID**：`{cid}`\n\n"
+            f"现在直接在当前窗口发文字即可**继续追问**，也可以回复 `查看详情`、`下载文档` 或 `确认归档`。",
+        )
+
     def handle_incoming(
         self,
         session_key: str,
