@@ -6,7 +6,7 @@
 3. 需求（明确为排查/定位问题，如 需求：排查定位问题）
 
 可选项与自动补全：
-- ssh 信息：未填时默认使用配置的 root / your-ssh-password
+- ssh 信息：未填时默认使用配置的 root / app@136
 - 涉及模块：可空，为空时结合历史问题处理记录自动推断
 - 涉及设备或测点：可空
 - 主备模式：默认 single；若提及双机/主备则设为 dual（ssh master / ssh slave）
@@ -100,6 +100,9 @@ class IssueRequest:
     codex_session_id: str = ""
     previous_conv_id: str = ""
     previous_commands: list[str] = field(default_factory=list)
+    previous_detail_paths: list[str] = field(default_factory=list)
+    case_dossier_path: str = ""
+    previous_qa_history: list[str] = field(default_factory=list)
     preflight_snapshot: str = ""
     image_paths: list[str] = field(default_factory=list)
 
@@ -144,6 +147,9 @@ class CompletedContext:
     last_conv_id: str = ""
     last_commands: list[str] = field(default_factory=list)
     last_detail_path: str = ""
+    detail_paths: list[str] = field(default_factory=list)
+    case_dossier_path: str = ""
+    qa_history: list[str] = field(default_factory=list)
     completed_at: float = field(default_factory=time.time)
 
 
@@ -222,7 +228,7 @@ def _extract_labeled_fields(text: str) -> tuple[dict[str, str], list[str]]:
 
 
 def _parse_ssh_credentials(ssh_text: str) -> tuple[str, str]:
-    """解析 `账号 root 密码 your-ssh-password` 或 `root / your-ssh-password`。"""
+    """解析 `账号 root 密码 app@136` 或 `root / app@136`。"""
     user = ""
     password = ""
     u_match = re.search(r"(?:账号|用户|用户名|user)\s*[:：=]?\s*([^\s/]+)", ssh_text, re.IGNORECASE)
@@ -289,7 +295,7 @@ class SessionManager:
         self,
         kb: HistoryKBManager,
         default_ssh_user: str = "root",
-        default_ssh_password: str = "your-ssh-password",
+        default_ssh_password: str = "",
         session_ttl_seconds: int = 3600,
         followup_ttl_seconds: int = 86400,
         context_file: Path | None = None,
@@ -342,6 +348,9 @@ class SessionManager:
                     last_conv_id=str(item.get("last_conv_id", "")),
                     last_commands=list(item.get("last_commands") or []),
                     last_detail_path=str(item.get("last_detail_path", "")),
+                    detail_paths=list(item.get("detail_paths") or []),
+                    case_dossier_path=str(item.get("case_dossier_path", "")),
+                    qa_history=list(item.get("qa_history") or []),
                     completed_at=completed_at,
                 ),
                 updated_at=completed_at,
@@ -364,6 +373,9 @@ class SessionManager:
                 "last_conv_id": ctx.last_conv_id,
                 "last_commands": list(ctx.last_commands),
                 "last_detail_path": ctx.last_detail_path,
+                "detail_paths": list(ctx.detail_paths),
+                "case_dossier_path": ctx.case_dossier_path,
+                "qa_history": list(ctx.qa_history),
                 "last_report": ctx.last_report,
                 "request": {
                     "endpoint": ctx.request.endpoint,
@@ -424,7 +436,11 @@ class SessionManager:
         )
 
     def _finalize_archive_with_sop(self, pending: PendingArchive, saved_path: Path, mode_label: str) -> str:
-        msg = f"✅ 已{mode_label}到：\n`{saved_path}`"
+        kb_url = getattr(self.kb, "kb_url", "")
+        if kb_url:
+            msg = f"✅ 已{mode_label}到 WeKnora 知识库：\n- 文档：`{saved_path}`\n- 知识库：{kb_url}"
+        else:
+            msg = f"✅ 已{mode_label}到：\n`{saved_path}`"
         if self.sop_manager and pending.audit_file:
             new_cmds = self.sop_manager.extract_and_merge_from_audit(
                 audit_file=pending.audit_file,
@@ -484,11 +500,59 @@ class SessionManager:
         existing_sid = req.codex_session_id or (state.last_completed.codex_session_id if state.last_completed else "")
         effective_conv_id = last_conv_id or req.previous_conv_id or (state.last_completed.last_conv_id if state.last_completed else "")
         effective_detail_path = last_detail_path or (state.last_completed.last_detail_path if state.last_completed else "")
+
+        # 累积每轮完整详情文件路径（首轮重新开始，追问持续追加）
+        prev_detail_paths = list(req.previous_detail_paths) if prev_round > 0 else []
+        if effective_detail_path and effective_detail_path not in prev_detail_paths:
+            prev_detail_paths.append(effective_detail_path)
+        prev_detail_paths = prev_detail_paths[-10:]
+
+        # 维护本排查主题的累积现场档案（logs/cases/case_*.md），完整保存所有轮次证据不丢失
+        dossier_path = req.case_dossier_path if (prev_round > 0 and req.case_dossier_path) else ""
+        if self.context_file is not None:
+            cases_dir = self.context_file.parent / "logs" / "cases"
+            try:
+                cases_dir.mkdir(parents=True, exist_ok=True)
+                if not dossier_path:
+                    safe_ep = re.sub(r"[^0-9A-Za-z._-]+", "_", req.endpoint or "env")[:32]
+                    ts_tag = time.strftime("%Y%m%d_%H%M%S")
+                    dossier_path = str(cases_dir / f"case_{ts_tag}_{safe_ep}.md")
+                p_dossier = Path(dossier_path)
+                round_label = "首轮排查" if prev_round == 0 else f"第 {prev_round} 轮追问"
+                q_text = req.problem if prev_round == 0 else (req.followup_question or req.problem)
+                section_block = (
+                    f"\n\n---\n\n## {round_label}（{time.strftime('%Y-%m-%d %H:%M:%S')} ｜ 会话 `{effective_conv_id[:8] or 'N/A'}`）\n"
+                    f"- **提问**：{q_text}\n"
+                    f"- **详情文件**：`{effective_detail_path or '无'}`\n\n"
+                    f"{report.strip()}\n"
+                )
+                if not p_dossier.exists():
+                    header_block = (
+                        f"# 排查现场累积档案\n\n"
+                        f"- **环境信息**：`{req.endpoint}`（部署模式：`{req.deploy_mode}`）\n"
+                        f"- **涉及模块**：`{', '.join(req.modules) or '待确认'}`\n"
+                        f"- **原始问题**：{req.problem}\n"
+                    )
+                    p_dossier.write_text(header_block + section_block, encoding="utf-8")
+                else:
+                    with p_dossier.open("a", encoding="utf-8") as fh:
+                        fh.write(section_block)
+            except OSError:
+                pass
+
+        # 累积前序轮次问答脉络，防止多轮追问遗忘第 1 轮结论
+        prev_qa = list(req.previous_qa_history) if prev_round > 0 else []
+        round_tag = "首轮" if prev_round == 0 else f"第{prev_round}轮追问"
+        q_brief = (req.problem if prev_round == 0 else (req.followup_question or req.problem)).replace("\n", " ")[:120]
+        r_brief = report.strip().replace("\r\n", "\n")[:500]
+        prev_qa.append(f"[{round_tag}] 提问：{q_brief}\n核心发现：{r_brief}")
+        prev_qa = prev_qa[-8:]
+
         merged_cmds: list[str] = []
         for cmd in list(req.previous_commands) + list(last_commands or []):
             if cmd and cmd not in merged_cmds:
                 merged_cmds.append(cmd)
-        merged_cmds = merged_cmds[-40:]
+        merged_cmds = merged_cmds[-60:]
         base_req = IssueRequest(
             endpoint=req.endpoint,
             ssh_user=req.ssh_user,
@@ -505,9 +569,12 @@ class SessionManager:
             codex_session_id=existing_sid,
             previous_conv_id=effective_conv_id,
             previous_commands=merged_cmds,
+            previous_detail_paths=prev_detail_paths,
+            case_dossier_path=dossier_path,
+            previous_qa_history=prev_qa,
         )
-        # 控制历史报告上下文大小，避免多轮追问把 Prompt 撑爆
-        trimmed_report = report[:5000] + ("\n...[上轮报告已精简]" if len(report) > 5000 else "")
+        # 提升上轮报告保留上限至 10000 字，避免丢失关键配置/DB/版本证据
+        trimmed_report = report[:10000] + ("\n...[上轮报告后半部分已精简，完整原文请用 read_file 读取累积现场档案]" if len(report) > 10000 else "")
         state.last_completed = CompletedContext(
             request=base_req,
             last_report=trimmed_report,
@@ -516,6 +583,9 @@ class SessionManager:
             last_conv_id=effective_conv_id,
             last_commands=merged_cmds,
             last_detail_path=effective_detail_path,
+            detail_paths=prev_detail_paths,
+            case_dossier_path=dossier_path,
+            qa_history=prev_qa,
             completed_at=time.time(),
         )
         state.draft = IssueRequest()
@@ -618,6 +688,9 @@ class SessionManager:
             last_conv_id=src_ctx.last_conv_id,
             last_commands=list(src_ctx.last_commands),
             last_detail_path=src_ctx.last_detail_path,
+            detail_paths=list(src_ctx.detail_paths),
+            case_dossier_path=src_ctx.case_dossier_path,
+            qa_history=list(src_ctx.qa_history),
             completed_at=time.time(),
         )
         dst_state = self._get_session(target_session_key)
@@ -625,6 +698,7 @@ class SessionManager:
         dst_state.draft = IssueRequest()
         dst_state.draft_updated_at = 0.0
 
+        # 若源会话还有待归档内容，一并复制到当前窗口方便私聊直接确认归档
         src_state = self._sessions.get(src_key)
         if src_state and src_state.pending_archive is not None:
             pa = src_state.pending_archive
@@ -744,17 +818,23 @@ class SessionManager:
                 state.pending_archive = None
                 return "archive_saved", "已取消本次归档，未写入历史问题目录。"
             if ARCHIVE_APPEND_RE.match(text) and pending.similar_doc_path:
-                saved_path = self.kb.append_to_doc(
-                    target_path=Path(pending.similar_doc_path),
-                    markdown_content=pending.markdown_content,
-                )
+                try:
+                    saved_path = self.kb.append_to_doc(
+                        target_path=Path(pending.similar_doc_path),
+                        markdown_content=pending.markdown_content,
+                    )
+                except Exception as exc:
+                    return "need_more_info", f"⚠️ 追加归档失败：`{exc}`\n请稍后重试回复 `追加归档` 或 `新建归档`。"
                 state.pending_archive = None
                 return "archive_saved", self._finalize_archive_with_sop(pending, saved_path, "追加归档")
             if ARCHIVE_NEW_RE.match(text):
-                saved_path = self.kb.archive_report(
-                    problem_title=pending.title,
-                    markdown_content=pending.markdown_content,
-                )
+                try:
+                    saved_path = self.kb.archive_report(
+                        problem_title=pending.title,
+                        markdown_content=pending.markdown_content,
+                    )
+                except Exception as exc:
+                    return "need_more_info", f"⚠️ 新建归档失败：`{exc}`\n请稍后重试回复 `新建归档`。"
                 state.pending_archive = None
                 return "archive_saved", self._finalize_archive_with_sop(pending, saved_path, "独立新建归档")
 
@@ -790,10 +870,13 @@ class SessionManager:
                     f"- 回复 **`取消归档`**：放弃保存",
                 )
 
-            saved_path = self.kb.archive_report(
-                problem_title=pending.title,
-                markdown_content=pending.markdown_content,
-            )
+            try:
+                saved_path = self.kb.archive_report(
+                    problem_title=pending.title,
+                    markdown_content=pending.markdown_content,
+                )
+            except Exception as exc:
+                return "need_more_info", f"⚠️ 归档写入失败：`{exc}`\n请检查知识库服务状态后重新回复 `确认归档`。"
             state.pending_archive = None
             return "archive_saved", self._finalize_archive_with_sop(pending, saved_path, "将本次排查文档归档")
 
@@ -801,7 +884,7 @@ class SessionManager:
 
         # 追问判定（24 小时内有效）：
         # 1. 仅当用户显式写了 `环境信息：...` 或同时给出结构化 `问题：` 才视为开启新问题；
-        #    追问中随口提到内网 IP（如“查一下 10.0.2.19:4006 数据库”）不再误断追问！
+        #    追问中随口提到内网 IP（如“查一下 172.17.30.19:4006 数据库”）不再误断追问！
         # 2. 若残留草稿超过 5 分钟未补全，自动丢弃残片，优先走追问。
         if state.last_completed is not None and state.draft_updated_at and (time.time() - state.draft_updated_at) > 300:
             state.draft = IssueRequest()
@@ -844,6 +927,9 @@ class SessionManager:
                 codex_session_id=prev.codex_session_id,
                 previous_conv_id=prev.last_conv_id,
                 previous_commands=list(prev.last_commands),
+                previous_detail_paths=list(prev.detail_paths or ([prev.last_detail_path] if prev.last_detail_path else [])),
+                case_dossier_path=prev.case_dossier_path,
+                previous_qa_history=list(prev.qa_history),
                 image_paths=merged_images[-6:],
             )
             return "ready", followup_req
